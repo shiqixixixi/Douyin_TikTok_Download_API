@@ -1036,8 +1036,8 @@ async def test_the_maintenance_job_never_retires_below_the_usable_mark(
     still counted usable is not retired from under the level the filler holds."""
     cipher = Cipher(SECRET)
     pool = IdentityPool(cipher)
-    healthy = await _identity_with_streak(pool, Platform.BILIBILI, 0)
-    counted = await _identity_with_streak(pool, Platform.BILIBILI, 2)
+    healthy = await _identity_with_streak(pool, Platform.DOUYIN, 0)
+    counted = await _identity_with_streak(pool, Platform.DOUYIN, 2)
     cleanup_identities.extend([healthy, counted])
 
     maintenance = Maintenance(
@@ -1319,7 +1319,7 @@ async def test_rotated_cookies_are_kept_encrypted_and_read_back(
     db_engine, redis_client, cleanup_identities
 ):
     """What a response sets reaches the next load of the identity, in the
-    caller's own transaction, and a bootstrap msToken never replaces the
+    caller's own transaction, and an msToken fragment never replaces the
     session's usable one."""
     pool = IdentityPool(Cipher(SECRET))
     usable = "u" * 152
@@ -1340,7 +1340,7 @@ async def test_rotated_cookies_are_kept_encrypted_and_read_back(
         changed = await pool.absorb_cookies(
             session,
             str(identity_id),
-            {"odin_tt": "rotated", "msToken": "b" * 128, "tt_chain_token": "chain"},
+            {"odin_tt": "rotated", "msToken": "f" * 60, "tt_chain_token": "chain"},
         )
         await session.commit()
 

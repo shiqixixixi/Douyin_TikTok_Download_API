@@ -1,8 +1,8 @@
 # Operations
 
 > **[Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API)** —
-> a self-hosted Douyin, TikTok and Bilibili data API: REST, MCP and a web
-> console, with an identity pool that maintains itself.
+> a self-hosted Douyin and TikTok data API: REST, MCP and a web console,
+> with an identity pool that maintains itself.
 > [All docs](../README.md) · [中文](../zh/10-operations.md)
 
 This page is about day two and everything after it: keeping an instance healthy for months without babysitting it. After reading it you will know what the background loops do, how a settings change reaches a running process, how to take and restore a backup (and prove the restore works), how alerting is wired, what gets pruned and when, what to watch, and how to upgrade without losing anything.
@@ -352,7 +352,9 @@ The guard is not retention: nothing here deletes anything. It measures the files
 
 Both are percentages between 1 and 99, checked on write — 0 would pause an instance the moment it starts and 150 would mean the guard never fires.
 
-Usage is measured with `disk_usage` on `/var/lib/dtk` (the database volume) and `/var/lib/dtk/media` (the media volume) as the containers see them, deduplicated by device so one filesystem mounted twice is not counted twice. The *fullest* volume decides, not the average: the disk that fills first is the one that breaks things. A path that does not exist is skipped — an instance without the downloader profile has no media volume, and that is not a fault.
+Usage is measured with `disk_usage` on three paths as the `api` and `worker` containers see them: `/var/lib/dtk/postgres` (the database volume, mounted read-only into both for this alone), `/var/lib/dtk/media` (the media volume) and `DTK_BACKUP_DIR` (the backup volume). Results are deduplicated by device, so one filesystem mounted twice is not counted twice. The *fullest* volume decides, not the average: the disk that fills first is the one that breaks things. A path that does not exist is skipped — an instance without the downloader profile has no media volume, and that is not a fault.
+
+If you replaced the named volumes with bind mounts in a compose file of your own, mount the database directory and the media directory read-only at those two paths in `api` and `worker` as `docker/compose.yml` does. A path that is not mounted is skipped rather than measured, so the guard cannot see that disk. An install without Docker has only `DTK_BACKUP_DIR`, which sits on the disk the install writes to.
 
 Interactive API reads are never paused. Turning a full disk into "my API is down" would be a worse outage than the one being prevented, and deleting an archive to free space would be worse than either.
 
@@ -448,15 +450,13 @@ Each `(identity, endpoint)` pair has a token bucket, and each identity serves **
 
 | Endpoint | Burst | Refill | Per identity |
 | --- | --- | --- | --- |
-| `*.content_detail`, `bilibili.content_streams` | 5 | 0.30/s | 18 requests/min |
-| `*.author_profile`, `*.related_posts`, `*.music_detail`, `*.hashtag_detail`, `*.live_room`, `*.live_room_by_id`, `*.live_status`, `*.trending`, `bilibili.live_streams` | 4 | 0.20/s | 12 requests/min |
+| `*.content_detail` | 5 | 0.30/s | 18 requests/min |
+| `*.author_profile`, `*.related_posts`, `*.music_detail`, `*.hashtag_detail`, `*.live_room`, `*.live_room_by_id`, `*.live_status`, `*.trending` | 4 | 0.20/s | 12 requests/min |
 | `*.comments`, `*.comment_replies`, `*.mix_posts`, `*.author_mixes`, `*.music_posts`, `tiktok.hashtag_posts`, `douyin.live_ranking` | 3 | 0.15/s | 9 requests/min |
 | `douyin.author_posts`, `tiktok.author_posts`, `*.author_likes`, `tiktok.author_followers`, `tiktok.author_following` | 3 | 0.12/s | 7.2 requests/min |
-| `bilibili.author_posts`, `*.search_posts`, `*.search_authors` | 2 | 0.08/s | 4.8 requests/min |
+| `*.search_posts`, `*.search_authors` | 2 | 0.08/s | 4.8 requests/min |
 | `*.session_check` | 3 | 0.20/s | 12 requests/min |
 | anything unregistered | 3 | 0.15/s | 9 requests/min |
-
-Two Bilibili rows are there for a reason. A Bilibili video detail is two upstream requests — the detail, then `bilibili.content_streams` for the playable file the detail does not carry — so it spends a token from each bucket, and the second runs at the detail's rate so a detail never waits on it. `bilibili.author_posts`, an uploader's video list, is the slowest bucket in the table because it is the endpoint Bilibili guards hardest: a burst of requests from one egress gets HTTP 412 pages for a few minutes — see [Troubleshooting](./14-troubleshooting.md#http-412-on-a-bilibili-uploaders-video-list).
 
 So:
 

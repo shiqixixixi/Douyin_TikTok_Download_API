@@ -1,7 +1,7 @@
 # 安装与部署
 
 > **[Douyin_TikTok_Download_API](https://github.com/Evil0ctal/Douyin_TikTok_Download_API)** ——
-> 自部署的抖音 / TikTok / B 站数据接口服务：REST、MCP 和 Web 控制台，身份池自维护。
+> 自部署的抖音 / TikTok 数据接口服务：REST、MCP 和 Web 控制台，身份池自维护。
 > [文档首页](../README.zh-CN.md) · [English](../en/02-installation.md)
 
 这篇文档带你从一台空机器走到一个可以放着不管的实例，并把 compose 文件讲清楚到你敢改它的程度。读完之后，
@@ -123,7 +123,7 @@ Docker 拒绝启动一个要求的核数多于宿主机的容器。这是硬报�
 
 | 档位 | 规格 | 能做什么 | 要不要改 compose |
 |---|---|---|---|
-| 不跑浏览器 | 1 vCPU / 2 GiB | 抖音和 TikTok 手动导入 cookie；只有不需要浏览器的 B 站会自动铸造。四个核心容器静息合计约 295 MiB | 不用，别加 `--profile browser` 就行 |
+| 不跑浏览器 | 1 vCPU / 2 GiB | 抖音和 TikTok 手动导入 cookie，不会自动铸造。四个核心容器静息合计约 295 MiB | 不用，别加 `--profile browser` 就行 |
 | 完整（最低） | 2 vCPU / 4 GiB **+ swap** | 全部功能 | **要**，见下面的覆盖文件 |
 | 完整（推荐） | 4 vCPU / 8 GiB | 全部功能 | 不用 |
 
@@ -354,8 +354,7 @@ docker info | grep -A3 "Registry Mirrors"   # 没打印出来就是没生效
 还要再下一个浏览器二进制。**这是整条链路上对网络最挑剔的一步。** 构建在容器里进行，宿主机上换的源管不到它：
 apt 和 PyPI 见[构建镜像时的 apt 和 PyPI 镜像](#构建镜像时的-apt-和-pypi-镜像)，GitHub 靠
 [构建时代理](#github-与构建时代理)，浏览器二进制见[浏览器二进制的下载镜像，以及它的风险](#浏览器二进制的下载镜像以及它的风险)。
-如果你暂时不需要自动铸造抖音或 TikTok 的身份，可以先不开 `browser` profile——导入自己的 Cookie 一样能跑，而 B 站
-身份本来就不靠它铸造。
+如果你暂时不需要自动铸造抖音或 TikTok 的身份，可以先不开 `browser` profile——导入自己的 Cookie 一样能跑。
 
 ### 系统软件源
 
@@ -756,7 +755,9 @@ API 会打印一段横幅，里面是形如 `http://127.0.0.1:8000/setup?token=�
 
 数据卷：`backup-data` 以读写方式挂在 `/var/lib/dtk/backups`（它列出并提供 worker 写的归档），`media-data`
 以**只读**方式挂在 `/var/lib/dtk/media`。只读是刻意的：控制台需要把已存的文件递给浏览器，而 API 是这套系统
-里唯一有认证、权限范围、限流和审计记录的部分——所以由它来吐字节，downloader 保持只写不转发。
+里唯一有认证、权限范围、限流和审计记录的部分——所以由它来吐字节，downloader 保持只写不转发。`postgres-data`
+也以只读方式挂在 `/var/lib/dtk/postgres`，唯一的用途是让[容量护栏](./10-operations.md#容量护栏)测量数据库所在的
+卷。Postgres 的数据目录是 `0700`、属于它自己的 uid，所以 API 能测量这个挂载点，却列不出里面的文件。
 
 健康检查：`GET /readyz`，每 15s 一次，重试 5 次，启动宽限 40s。`browser-rpc` 刻意不进入就绪判断——铸造不在
 请求路径上，所以没有它的实例是降级，不是未就绪。
@@ -771,6 +772,10 @@ API 会打印一段横幅，里面是形如 `http://127.0.0.1:8000/setup?token=�
 它没有端口，所以健康检查是向 `DTK_REDIS_URL` 里的地址开一个 TCP 连接：连不上 Redis 的 worker 什么都干不了，
 而那正是值得检测的故障。
 
+数据卷：`backup-data` 以读写方式挂在 `/var/lib/dtk/backups`，备份归档写在这里；`media-data` 和 `postgres-data`
+以**只读**方式分别挂在 `/var/lib/dtk/media` 和 `/var/lib/dtk/postgres`。这两个只为容量护栏而挂，它的维护检查
+跑在 worker 里；worker 不提供任何文件，也不写这两个卷。
+
 `stop_grace_period` 是 45s，足够让一次进行中的上游请求完成并释放身份租约，而不是留着等 TTL 过期。请求做到
 一半被杀掉，浪费的是一个身份的配额。
 
@@ -778,8 +783,7 @@ API 会打印一段横幅，里面是形如 `http://127.0.0.1:8000/setup?token=�
 
 一个包着无头浏览器的小型 FastAPI 服务，两项职责都不在热路径上：通过身份自己的代理铸造抖音和 TikTok 的游客身份；
 以及在进程内算法失效时，用平台自己的 JavaScript 给它们的请求签名。它的 RPC 接口是 `POST /rpc/mint`、
-`POST /rpc/sign` 和 `GET /rpc/health`。B 站两项都用不上：它的游客身份由 worker 走普通 HTTP 铸造，WBI 签名
-无论 `signing.mode` 怎么设都在进程内计算。
+`POST /rpc/sign` 和 `GET /rpc/health`。
 
 它是整套栈里最重的东西，也是资源上限存在的原因。热态实测 2.57 GiB、629% CPU——实打实用掉六个核的 Chromium。
 4 核的上限是刻意压在它之下的：签名和铸造都不在请求路径上，所以机器忙的时候，该让路的正是这个服务。
@@ -841,7 +845,7 @@ PID 1 必须去回收。
 
 这几个 profile 默认都不启动。不开其中任何一个都是受支持的部署形态，不是残缺状态。
 
-**browser profile** 给你抖音和 TikTok 的自动身份铸造和浏览器签名兜底（B 站两样都不需要）：
+**browser profile** 给你抖音和 TikTok 的自动身份铸造和浏览器签名兜底：
 
 ```bash
 echo 'DTK_BROWSER_RPC_URL=http://browser-rpc:9000' >> .env
@@ -849,8 +853,7 @@ docker compose -p dtk -f docker/compose.yml --profile browser up -d --build
 ```
 
 需要同时满足两件事：容器要跑起来（profile），并且要告诉 `api` 和 `worker` 它在哪（`.env` 里的
-`DTK_BROWSER_RPC_URL`）。不设的话，抖音和 TikTok 就只走手动导入——你从浏览器里把 cookie 粘进来，这两个身份池照此工作，而 B 站照常自己
-铸造游客身份。这是
+`DTK_BROWSER_RPC_URL`）。不设的话，抖音和 TikTok 就只走手动导入——你从浏览器里把 cookie 粘进来，这两个身份池照此工作。这是
 正确的降级模式而不是错误状态，而且当 `browser-rpc` 不可达时，身份池会自己退回到这条路。参见
 [身份与代理](./06-identities-and-proxies.md)。
 
@@ -1018,7 +1021,7 @@ docker compose -p dtk -f docker/compose.yml config
 | `DTK_BIND_PORT` | `8000` | 监听端口。在 api 容器内被钉为 `8000` |
 | `DTK_LOG_LEVEL` | `info` | 日志级别 |
 | `DTK_LOG_JSON` | `true` | 结构化 JSON 日志。排查问题时可以设成 `false` 以获得人类可读的输出 |
-| `DTK_BROWSER_RPC_URL` | *(空)* | `browser-rpc` 在哪。空表示关闭抖音和 TikTok 的自动铸造，这两个身份池转而依赖手动导入。B 站的铸造不需要它 |
+| `DTK_BROWSER_RPC_URL` | *(空)* | `browser-rpc` 在哪。空表示关闭抖音和 TikTok 的自动铸造，这两个身份池转而依赖手动导入 |
 | `DTK_BACKUP_DIR` | `backups` | 备份归档写入和列举的目录。镜像里被设为 `/var/lib/dtk/backups`；相对路径的默认值适合源码检出 |
 | `DTK_DOWNLOADER_URL` | *(空)* | downloader sidecar 在哪。空表示完全关闭媒体下载 |
 | `DTK_DOWNLOADER_TOKEN` | *(空)* | 该 sidecar 的可选共享密钥。空表示 sidecar 不做校验。两侧必须一致 |
@@ -1146,10 +1149,10 @@ docker compose -p dtk -f docker/compose.yml config
 
 | 卷 | 挂载点 | 谁在写 | 里面是什么 |
 |---|---|---|---|
-| `postgres-data` | `postgres` 的 `/home/postgres/pgdata/data` | postgres | 所有持久化数据：身份、代理、用户、API 密钥、任务、内容归档、请求日志、设置 |
+| `postgres-data` | `postgres` 的 `/home/postgres/pgdata/data`；`api` 和 `worker` 的 `/var/lib/dtk/postgres`（只读，供容量护栏测量） | postgres | 所有持久化数据：身份、代理、用户、API 密钥、任务、内容归档、请求日志、设置 |
 | `redis-data` | `redis` 的 `/data` | redis | AOF 与 RDB 快照：队列能挺过重启，缓存则不需要 |
 | `backup-data` | `api` 和 `worker` 的 `/var/lib/dtk/backups` | worker 写，api 读 | 备份归档。之所以共享，是因为 worker 写、API 列出并提供下载 |
-| `media-data` | `downloader`（读写）、`api` 和 `transcriber`（只读）的 `/var/lib/dtk/media` | downloader | 下载的媒体，按 `<platform>/<author>/<content id>/` 布局，旁边有 `meta.json` |
+| `media-data` | `downloader`（读写）、`api`、`worker` 和 `transcriber`（只读）的 `/var/lib/dtk/media` | downloader | 下载的媒体，按 `<platform>/<author>/<content id>/` 布局，旁边有 `meta.json` |
 
 `backup-data` 和 `media-data` 之所以存在，是因为应用容器的根文件系统是只读的——它们唯一另外可写的地方是
 `/tmp` 上一个 64 MB 的 tmpfs。备份目录在镜像里就创建好并归属运行用户，因为 Docker 会用镜像在挂载点上的内容
